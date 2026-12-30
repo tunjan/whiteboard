@@ -6,13 +6,14 @@
 // the ones whose content is React artwork, a typeset document, or a live
 // gesture — so the two implementations cannot disagree about what a bookmark or
 // an equation looks like.
-import { memo, useLayoutEffect, useRef } from 'react';
+import { memo, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { react, type Signal } from '@tldraw/state';
 import type { Shape } from '@whiteboard/shared';
 import { CanvasScene, shapeMatrix, type SceneNode } from './engine/scene';
 import { useSignalValue } from './engine/use-signal';
 import { inverse, matrixCss } from './engine/matrix';
 import { ShapeView } from './ShapeView';
+import { shapeRegistry } from './shapes/shape-registry';
 import { FrameChrome } from './shapes/frame';
 import {
   FRAME_HEADING_FONT_SCREEN,
@@ -86,9 +87,9 @@ export const HighlightOverlay = memo(function HighlightOverlay({ node, overlays 
     return () => { stop(); unsubscribe(); overlays.delete(node.id); };
   }, [node, overlays]);
   return <div ref={ref} data-highlight-overlay={node.id} style={{ position: 'absolute', width: 1, height: 1, transformOrigin: '0 0' }}>
-    <svg width="1" height="1" overflow="visible" style={{ display: 'block', overflow: 'visible' }}>
+    <ShapeSvg shape={shape}>
       {fragments ? <CutPreview node={node} fragments={fragments} inkPass="overlay" /> : shape ? <ShapeView shape={shape} inkPass="overlay" /> : null}
-    </svg>
+    </ShapeSvg>
   </div>;
 });
 
@@ -134,14 +135,7 @@ const ShapeContainer = memo(function ShapeContainer({
         transformOrigin: '0 0',
       }}
     >
-      <svg
-        width="1"
-        height="1"
-        overflow="visible"
-        style={{ display: 'block', overflow: 'visible' }}
-      >
-        <ShapeContent node={node} />
-      </svg>
+      <ShapeContent node={node} />
     </div>
   );
 });
@@ -149,17 +143,52 @@ const ShapeContainer = memo(function ShapeContainer({
 const ShapeContent = memo(function ShapeContent({ node }: { node: SceneNode }) {
   const shape = useSignalValue(node.content);
   const fragments = useEraserCutStore((s) => s.fragments[node.id]);
-  if (!shape) return null;
-  if (fragments) return <CutPreview node={node} fragments={fragments} inkPass="underlay" />;
-  if (shape.type === 'frame')
-    return (
+  let content: ReactNode = null;
+  if (shape && fragments)
+    content = <CutPreview node={node} fragments={fragments} inkPass="underlay" />;
+  else if (shape?.type === 'frame')
+    content = (
       <>
         <FrameChrome frame={shape} showTitle={false} />
         <LiveFrameHeading node={node} />
       </>
     );
-  return <ShapeView shape={shape} inkPass="underlay" />;
+  else if (shape) content = <ShapeView shape={shape} inkPass="underlay" />;
+  return <ShapeSvg shape={shape}>{content}</ShapeSvg>;
 });
+
+/**
+ * The shape's SVG, laid out over the box its artwork covers.
+ *
+ * The box is what Safari culls against. With a 1x1 SVG whose artwork is all
+ * overflow, it kept a stale extent for a stroke that grew after mounting (a
+ * peer's live ink), and any partial repaint over it — a crossing stroke, a
+ * followed camera — cleared the ink without drawing it back. Resizing a real
+ * box makes it lay the extent out again. The viewBox keeps user units equal to
+ * shape-local pixels, and whole pixels keep the ink on the same grid. Overflow
+ * stays visible for what bounds leave out: shadows, frame headings.
+ */
+function ShapeSvg({ shape, children }: { shape: Shape | undefined; children: ReactNode }) {
+  const b = shape && shapeRegistry.getFor(shape)?.getBounds(shape);
+  let x = 0, y = 0, w = 1, h = 1;
+  if (b && [b.minX, b.minY, b.maxX, b.maxY].every(Number.isFinite)) {
+    x = Math.floor(b.minX) - 1;
+    y = Math.floor(b.minY) - 1;
+    w = Math.max(1, Math.ceil(b.maxX) + 1 - x);
+    h = Math.max(1, Math.ceil(b.maxY) + 1 - y);
+  }
+  return (
+    <svg
+      width={w}
+      height={h}
+      viewBox={`${x} ${y} ${w} ${h}`}
+      overflow="visible"
+      style={{ position: 'absolute', left: x, top: y, maxWidth: 'none', overflow: 'visible' }}
+    >
+      {children}
+    </svg>
+  );
+}
 
 /** Keep the heading upright and screen-sized without reconciling shape content. */
 function LiveFrameHeading({ node }: { node: SceneNode }) {

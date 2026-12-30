@@ -252,6 +252,14 @@ describe('flat DOM rendering', () => {
       }),
     );
     expect(path.getAttribute('d')).not.toBe(before);
+    // Safari culls on the SVG's own box, so it has to grow with the stroke.
+    const svg = element('ink').querySelector('svg')!;
+    const [x, y, w, h] = svg.getAttribute('viewBox')!.split(' ').map(Number);
+    expect(x!).toBeLessThanOrEqual(0);
+    expect(x! + w!).toBeGreaterThanOrEqual(70);
+    expect(y! + h!).toBeGreaterThanOrEqual(20);
+    expect(svg.getAttribute('width')).toBe(String(w));
+    expect([svg.style.left, svg.style.top]).toEqual([`${x}px`, `${y}px`]);
     const content = element('ink').innerHTML;
     await act(() => editor.updateShape('ink', { x: 60, rotation: 0.4 }));
     expect(element('ink').innerHTML).toBe(content);
