@@ -1,4 +1,4 @@
-import { distanceToSegment, type Point } from '@whiteboard/shared';
+import { distance, distanceToSegment, type Point } from '@whiteboard/shared';
 import { simplifyRDP } from './simplify';
 
 /**
@@ -35,7 +35,7 @@ const CIRCLE_TOLERANCE = 0.15;
 /** Samples on a snapped ellipse. */
 const ELLIPSE_SAMPLES = 72;
 /** Lines and rectangles this near to an axis are laid on it. */
-const AXIS_SNAP = (5 * Math.PI) / 180;
+const AXIS_SNAP = (8 * Math.PI) / 180;
 
 export function snapStroke(points: readonly Point[]): Point[] | null {
   if (points.length < 8) return null;
@@ -75,6 +75,12 @@ function snapLine(points: readonly Point[], first: Point, last: Point): Point[] 
   for (const p of points) {
     if (distanceToSegment(p, first, last) > LINE_TOLERANCE * chord) return null;
   }
+  return layOnAxis(first, last);
+}
+
+/** The line from `first` to `last`, level or upright if it is nearly so. */
+function layOnAxis(first: Point, last: Point): Point[] {
+  const chord = Math.hypot(last.x - first.x, last.y - first.y);
   const angle = Math.atan2(last.y - first.y, last.x - first.x);
   const axis = Math.round(angle / (Math.PI / 2)) * (Math.PI / 2);
   if (Math.abs(angle - axis) > AXIS_SNAP) return [{ ...first }, { ...last }];
@@ -82,6 +88,64 @@ function snapLine(points: readonly Point[], first: Point, last: Point): Point[] 
     { ...first },
     { x: first.x + Math.cos(axis) * chord, y: first.y + Math.sin(axis) * chord },
   ];
+}
+
+/** Smallest an adjusted shape gets, as a share of the size it snapped at. */
+const MIN_SCALE = 0.05;
+/** A pen nearer the middle than this, of the shape's radius, cannot steer from it. */
+const MIN_REACH = 0.2;
+
+/**
+ * A snapped shape after the pen, still down, went from `grab` to `pen`.
+ *
+ * A line keeps its start and takes its end along, so it stretches and tilts.
+ * Anything closed keeps its proportions and scales and turns about its middle,
+ * as if the pen held it by a spoke. It lands level, or as upright as it was
+ * drawn, when nearly so.
+ */
+export function adjustSnapped(shape: readonly Point[], grab: Point, pen: Point): Point[] {
+  const first = shape[0]!;
+  const last = shape[shape.length - 1]!;
+  if (shape.length === 2) {
+    const end = { x: last.x + pen.x - grab.x, y: last.y + pen.y - grab.y };
+    return layOnAxis(first, end);
+  }
+
+  const ring = shape.slice(0, -1);
+  let pivot = {
+    x: ring.reduce((sum, p) => sum + p.x, 0) / ring.length,
+    y: ring.reduce((sum, p) => sum + p.y, 0) / ring.length,
+  };
+  const farthest = (from: Point) =>
+    ring.reduce((a, b) => (distance(b, from) > distance(a, from) ? b : a));
+  // The inner corner of an L sits on its middle: turn about the far end instead.
+  if (distance(grab, pivot) < MIN_REACH * distance(farthest(pivot), pivot)) pivot = farthest(grab);
+
+  const scale = Math.max(MIN_SCALE, distance(pen, pivot) / distance(grab, pivot));
+  const tilt = rightAngled(shape) ? Math.atan2(shape[1]!.y - first.y, shape[1]!.x - first.x) : 0;
+  const turned =
+    tilt +
+    Math.atan2(pen.y - pivot.y, pen.x - pivot.x) -
+    Math.atan2(grab.y - pivot.y, grab.x - pivot.x);
+  const axis = Math.round(turned / (Math.PI / 2)) * (Math.PI / 2);
+  const angle = (Math.abs(turned - axis) > AXIS_SNAP ? turned : axis) - tilt;
+  const cos = Math.cos(angle) * scale;
+  const sin = Math.sin(angle) * scale;
+  return shape.map((p) => {
+    const dx = p.x - pivot.x;
+    const dy = p.y - pivot.y;
+    return { x: pivot.x + dx * cos - dy * sin, y: pivot.y + dx * sin + dy * cos };
+  });
+}
+
+function rightAngled(ring: readonly Point[]): boolean {
+  return (
+    ring.length === 5 &&
+    [0, 1, 2, 3].every((i) => {
+      const t = turn(ring[(i + 3) % 4]!, ring[i]!, ring[i + 1]!);
+      return Math.abs(t - Math.PI / 2) < 1e-3;
+    })
+  );
 }
 
 /** Turning angle at `b` walking a → b → c, in [0, π]. */
